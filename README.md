@@ -1,79 +1,189 @@
-## 1. Introduction
+# Air Quality Prediction (KDD Cup 2018)
 
-- [Kdd cup](https://biendata.com/competition/kdd_2018/) data mining competition, the main task is to predict air quality(aq) in Beijing and London in the next 48 hours. 
-- Use seq2seq and xgboost models, ranking 31th in the final [leaderboard](https://biendata.com/competition/kdd_2018/ranking_list/).
+This repository contains a machine learning solution for the [KDD Cup 2018](https://biendata.com/competition/kdd_2018/) data mining competition. The main objective is to predict air quality (AQ) indices—specifically PM2.5, PM10, and O3—for the next 48 hours in Beijing and London.
 
-## 2. Data Exploration and Preprocess
+Our ensemble pipeline leverages **Sequence-to-Sequence (Seq2Seq)** neural networks and **XGBoost**, combined via **ZOOpt-based model aggregation**, achieving **31st place** on the final competition [leaderboard](https://biendata.com/competition/kdd_2018/ranking_list/).
 
-### 2.1 Exploratory analysis of data
+---
 
-- The [spatial distribution](https://github.com/txytju/air-quality-prediction/blob/master/exploration/bj_weather_data_exploration.ipynb)of the sites.
-- [Correlation analysis](https://github.com/txytju/air-quality-prediction/blob/master/exploration/bj_aq_data_exploration.ipynb) data of different sites.
-- [Clustering](https://github.com/txytju/air-quality-prediction/blob/master/exploration/clusting.ipynb) of different kinds of stations in Beijing.
+## Table of Contents
+1. [Project Structure](#project-structure)
+2. [Data Exploration & Preprocessing](#data-exploration--preprocessing)
+3. [Models Architecture](#models-architecture)
+   - [Seq2Seq Models](#seq2seq-models)
+   - [XGBoost Models](#xgboost-models)
+4. [Model Aggregation & Ensembling](#model-aggregation--ensembling)
+5. [Getting Started & Installation](#getting-started--installation)
+6. [How to Run](#how-to-run)
+7. [Results](#results)
 
-### 2.2 Data Preprocess
+---
 
-[Data preprocess](https://github.com/txytju/air-quality-prediction/blob/master/data_preprocess.py) then split the dataset into training, val and aggr dataset.
+## Project Structure
 
-1. Data preprocess
+```text
+air-quality-prediction/
+├── data_preprocess.py        # Top-level script to preprocess data
+├── train.py                  # Top-level script to train the Seq2Seq models
+├── exploration/              # Jupyter Notebooks for data analysis and visualization
+│   ├── bj_aq_data_exploration.ipynb
+│   ├── bj_weather_data_exploration.ipynb
+│   ├── clusting.ipynb
+│   └── ...
+├── preprocess/               # Helper scripts for cleaning and splitting data
+│   ├── aq_data_preprocess.py
+│   ├── meo_data_preprocess.py
+│   └── train_dev_set_split.py
+├── model/                    # Model definition and training logic
+│   ├── seq2seq/              # Encoder-Decoder models and utilities
+│   │   ├── seq2seq_model.py
+│   │   ├── seq2seq_data_util.py
+│   │   └── train_seq2seq.py
+│   ├── xgboost/              # XGBoost training and data preparation
+│   │   ├── train_xgboost.py
+│   │   └── xgboost_data_util.py
+│   └── model_data_util.py
+├── utils/                    # Common helper modules
+│   ├── aggregation.py        # Optimization script using ZOOpt
+│   ├── metrics.py            # Evaluation metrics (SMAPE)
+│   ├── aq_data_util.py
+│   └── ...
+├── results/                  # Training logs and model evaluation outputs
+│   └── ...
+└── .gitignore
+```
 
-   Steps of data preprocess:
+---
 
-   1. Remove duplicated data. Some of the hour data are duplicated, remove them.
-   2. Missing value processing. If hour level data are missing for all stations for 5 hours in a row, all (X,y) data that have these missing data in X or y are droped. Then if data are missing for all stations for less than 5 hours in a row, data before and after missing data are used to generate padding data linearly. In some cases, data for some specific stations are nan, then data from the nearest station will be used to pad.
+## Data Exploration & Preprocessing
 
-2. Split the data
+### 1. Exploratory Data Analysis (EDA)
+Several notebooks in the [exploration/](exploration/) folder analyze spatial features, station correlations, and temporal patterns:
+- **Spatial Distribution**: [bj_weather_data_exploration.ipynb](exploration/bj_weather_data_exploration.ipynb) visualizes the spatial coordinates of weather and air quality monitoring sites.
+- **Correlation Analysis**: [bj_aq_data_exploration.ipynb](exploration/bj_aq_data_exploration.ipynb) analyzes correlations between different locations to exploit regional wind and weather dependencies.
+- **Clustering**: [clusting.ipynb](exploration/clusting.ipynb) clusters stations in Beijing based on their historical air quality profiles to group stations with similar patterns.
 
-   All data points that are valid after data preprocess will be split into 3 parts : training set, validation set and aggregation set. 
+### 2. Missing Value Imputation
+We clean the raw station data and handle missing entries in two main steps:
+1. **Removing Duplicates**: Hour-level records are checked, and duplicated entries are removed.
+2. **Imputation Strategy**:
+   - **Continuous Gaps (≥ 5 hours)**: If the station misses data for a long block, we drop the corresponding (X, y) training pairs to avoid introducing massive interpolation errors.
+   - **Short Gaps (< 5 hours)**: Values are linearly interpolated using the hour records immediately before and after the gap.
+   - **Station-wide NaNs**: If data for a specific station is completely missing but others are online, we find the geographically nearest station and copy its normalized values.
 
-   Training set is used for the training of single models, and usually data from 20170101-20180328 will be used in the training set. 
+### 3. Dataset Splitting
+Data is split chronologically into:
+- **Training Set (2017-01-01 to 2018-03-28)**: Used to fit single models (Seq2Seq, XGBoost).
+- **Validation Set**: Used for hyperparameter tuning and model checkpoint selection.
+- **Aggregation Set**: Used to optimize ensemble blending weights.
+- **Test Set**: Final prediction targets for KDD submission.
 
-   Validation set will be used for selecting the best single models from the checkpoints of all single models. Then all best single models will be aggregated on the validation set and eveluated finally on the aggregation set. The aggregation model will be used for the final prediction.
+### 4. Oversampling for SMAPE Optimization
+The competition evaluates submissions using **Symmetric Mean Absolute Percentage Error (SMAPE)**:
 
-### 2.3 [Oversampling](https://github.com/txytju/air-quality-prediction/blob/master/model/seq2seq/seq2seq_data_util.py)
+$$\text{SMAPE} = \frac{2}{n} \sum_{i=1}^n \frac{|y_i - \hat{y}_i|}{|y_i| + |\hat{y}_i|}$$
 
-1. Why oversampling?
+Standard loss functions like $L_1$, $L_2$, or Huber loss focus on absolute differences, making models prioritize fitting high air-pollution spikes over cleaner low-value periods. Because SMAPE measures relative error, a small absolute error on a small actual value heavily penalizes the score.
 
-   ​	<div style="text-align: center"> <img src="http://p3rz3gu1u.bkt.clouddn.com/2018-07-02-Screen%20Shot%202018-07-02%20at%205.20.26%20PM.png"/> </div>
+To align model optimization with the SMAPE metric:
+- We compute the mean PM2.5/PM10 value of each target window.
+- The samples with the lowest targets (the smallest **oversample_part**, e.g., bottom 40%) are repeated multiple times (e.g., 10 times) in the training batch.
+- This oversampling strategy shifts the gradient optimization target towards low-concentration regions, yielding a **0.02 to 0.04 reduction in SMAPE** on the validation set.
 
-   [Symmetric mean absolute percentage error (SMAPE)](https://en.wikipedia.org/wiki/Symmetric_mean_absolute_percentage_error) is used in this competation as evaluation metric. In SMAPE, relative error matters rather than absolut error, as shown in the function.
+---
 
-   However, loss functions like L1 loss, L2 loss and huber loss are applied in different models and they all aim at decreasing absolute error rather than relative error. So if models are trained using original data and these 3 loss functions, trained models would be optimized to fit data points with huge number rather than data points with smaller numbers, which would lead to larger SAMPE when evaluating with validation set and test with test set.
+## Models Architecture
 
-2. Oversamping Strategies
+We implement two main model families to capture different aspects of time-series air quality patterns.
 
-   Training data from 20170101-20180328 are used in the training data. Oversampling steps are as follows:
+### 3.1 Seq2Seq Models
+The sequence-to-sequence model uses an LSTM Encoder-Decoder architecture to map historical time series (past weather & AQ) to future forecasts (next 48 hours).
 
-   1. PM2.5 mean of y is caculated for every (X,y) pair, and all data points in the training set are sorted in ascending order. 
-   2. Smallest **oversample_part** of all datapoints are picked and repeated for **repeats** times and are appended to the original training dataset. So (1+**repeats*oversample_part**) times the original amount of training data are finally used to generate training data batch (X,y), which may help to shift the optimization target from those loss functions to SMAPE. 
+#### A. Day Model
+Air quality features show strong cyclical daily trends. The **Day Model** first predicts the daily mean values of the air quality parameters for the next 2 days. It then scales and overlays a pre-calculated daily hour-by-hour trend profile to recover the 48-hour output. This simplifies the decoder task, making the model highly robust against noise.
 
-   **Oversample_part** and **repeats** are hyperparameters which suitable values can be found by random search or grid search. Oversampling lead to a 0.02~0.04 improvement on SMAPE of validation set.
+#### B. Hour Model (Predicting 2 Days Together)
+Directly outputs all 48 hours of predictions in a single sequence prediction step. The encoder processes the historical hourly sequence, and the decoder generates all 48 steps sequentially, utilizing historical patterns and predicted meteorological features.
 
-## 3. Models
+#### C. Hour Model (Predicting 1 Day at a Time)
+Instead of predicting 48 hours in one step, this model predicts 24 hours (Day 1) first. The predictions of Day 1 are then recursively fed back into the encoder input state to autoregressively forecast the next 24 hours (Day 2). This reduces the prediction horizon per decoder pass, alleviating standard sequence-to-sequence error accumulation.
 
-#### 3.1 seq2seq
+### 3.2 XGBoost Models
+A gradient boosting regressor ([train_xgboost.py](model/xgboost/train_xgboost.py)) is used to complement the deep learning models:
+- Features are extracted from historical windows (means, standard deviations, and ranges of air quality and weather).
+- Individual XGBoost regressors are trained to predict the future mean and range characteristics of each station.
+- These forecasted statistics are then mapped back to a full 48-hour temporal pattern using historical daily statistics.
 
-[Seq2seq](https://github.com/google/seq2seq) model is a machine learning model that use **decoder** and **encoder** to learn serialized feature pattern from data. Seq2seq model is applied to a lot of machine learning applications, especially NLP applications like Machine translation. In this project, seq2seq is applied to generate time series forecast of different granularity, which are **Day model** and **Hour model**. The basic graph of seq2seq model is as follows.
+---
 
-![](http://p3rz3gu1u.bkt.clouddn.com/2018-07-02-105238.png)
+## Model Aggregation & Ensembling
 
-1. Day model
+Ensembling is key to stabilizing time-series predictions. In [utils/aggregation.py](utils/aggregation.py), we combine predictions from different model checkpoints:
+- **Optimization Objective**: Direct minimization of SMAPE on the validation/aggregation dataset.
+- **Methodology**: We utilize the **ZOOpt** library (Zeroth-Order Optimization) to search for optimal weights $x_0, x_1, x_2$ for different model predictions:
+  $$\hat{y}_{\text{final}} = x_0 y_{\text{pred\_L1\_1}} + x_1 y_{\text{pred\_L1\_2}} + x_2 y_{\text{pred\_L1\_3}}$$
+- The resulting optimized combination is evaluated on the aggregation set and then used to generate final predictions on the test set.
 
-   The air condition seem to be very cyclical every day, as shown in the 3rd part in  [bj_aq_data_exploration](https://github.com/txytju/air-quality-prediction/blob/master/exploration/bj_aq_data_exploration.ipynb) and below. So the basic seq2seq model would be **Day model**, which means that we just predict the mean value of all aq parameters in the next 2 days, and then overlay the parameter trend during 24 hours to generate the final prediction.
+---
 
-   |                            PM2.5                             |                             PM10                             |                              O3                              |                             NO2                              |
-   | :----------------------------------------------------------: | :----------------------------------------------------------: | :----------------------------------------------------------: | :----------------------------------------------------------: |
-   | <p float="left"> <img src="http://p3rz3gu1u.bkt.clouddn.com/2018-07-02-104135.png" width="200" />  </p> | <p float="left"> <img src="http://p3rz3gu1u.bkt.clouddn.com/2018-07-02-104144.png" width="200" />  </p> | <p float="left"> <img src="http://p3rz3gu1u.bkt.clouddn.com/2018-07-02-104219.png" width="200" />  </p> | <p float="left"> <img src="http://p3rz3gu1u.bkt.clouddn.com/2018-07-02-104240.png" width="200" />  </p> |
+## Getting Started & Installation
 
-   The computation graph of Day model is as follws.
-   
+### Dependencies
+Ensure you have Python 3.6+ installed. The following libraries are required:
+- TensorFlow (1.x, e.g., `tensorflow-gpu==1.15.0`)
+- Keras (compatible with TensorFlow 1.x backend)
+- XGBoost
+- ZOOpt (for black-box model optimization)
+- pandas, numpy, scikit-learn
+- openpyxl, xlrd (for reading Excel location sheets)
+- matplotlib, seaborn (for notebooks)
 
-2. Hour model, Predicting 2 days together
+You can install the core dependencies via pip:
+```bash
+pip install tensorflow-gpu==1.15.0 keras xgboost zoopt pandas numpy scikit-learn openpyxl xlrd matplotlib seaborn
+```
 
-3. Hour model, Predicting 1 day at a time
+---
 
-### 3.2 xgboost
+## How to Run
 
-### 3.3 models aggregation
+### Step 1: Preprocess Data
+Run the preprocessing script to clean, impute, and generate train-dev splits for both Beijing and London:
+```bash
+python data_preprocess.py
+```
 
+### Step 2: Train Seq2Seq Models
+Train the Seq2Seq networks using `train.py`. The script accepts command line arguments to configure the model type:
+```bash
+python train.py [model_type] [data_type] [gap_mode] [horizon_mode]
+```
+- **`model_type`**: `day_model` or `hour_model`
+- **`data_type`**: `norm_data` or `original_data`
+- **`gap_mode`**: `1` (predicting from noon/gap) or `0` (predicting from night/no gap)
+- **`horizon_mode`**: `one` (predicts 1 day at a time recursively) or `two` (predicts 2 days together)
 
+*Example (Train Hour Model predicting 1 day at a time, using normalized data):*
+```bash
+python train.py hour_model norm_data 1 one
+```
+
+### Step 3: Train XGBoost Models
+Run the XGBoost baseline regressors:
+```bash
+python -m model.xgboost.train_xgboost
+```
+
+### Step 4: Model Aggregation
+After training models and saving prediction files into the `model_preds/` directory, perform ZOOpt-based weight optimization to generate the final aggregated submissions:
+```bash
+python -m utils.aggregation
+```
+
+---
+
+## Results
+The training logs are saved automatically in the [results/](results/) directory:
+- [single_model_bj.txt](results/single_model_bj.txt): Dev set evaluation results for Beijing single models.
+- [single_model_ld.txt](results/single_model_ld.txt): Dev set evaluation results for London single models.
+- [aggr_result.txt](results/aggr_result.txt): Ensemble aggregation SMAPE scores showing the improvement after ensembling.
