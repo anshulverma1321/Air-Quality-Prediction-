@@ -1,4 +1,4 @@
-# 🌍 Air Quality Prediction
+# 🌍 Air Quality Prediction 🌎 
 
 A machine learning project for forecasting **PM2.5, PM10, and O3** concentrations over the next **48 hours** using a hybrid ensemble of **Sequence-to-Sequence (LSTM)** and **XGBoost** models.
 
